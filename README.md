@@ -1,77 +1,96 @@
-# Vinted Flip Scanner
+# Crypto Trading Analysis Bot
 
-Search for a product, scan matching Vinted listings, and see an estimated
-profit for each one if bought on Vinted and resold on Marktplaats — landed
-cost (item price + Vinted buyer protection fee + estimated shipping to the
-Netherlands) vs. estimated Marktplaats resale value.
+An AI-assisted cryptocurrency **analysis and signal-generation** system.
+It scans the market, identifies the highest-volume/liquidity coins, runs
+multi-timeframe technical analysis, and surfaces high-probability spot
+trade setups with explicit entry, stop-loss, take-profit and risk/reward —
+or **NO TRADE** when nothing qualifies.
 
-## Structure
+This is not an automated trading bot. It never places orders. See
+[Safety rules](#safety-rules) below.
 
-- `server/` — Express API (`/api/scan?query=...`) that fetches Vinted
-  listings, estimates landed cost, fetches a Marktplaats resale estimate,
-  and returns results sorted by potential profit.
-- `client/` — React (Vite) frontend with a Search tab and results table.
+## How it works
+
+```
+Market Data Service   -> live prices/volume/OHLCV from CoinGecko's public API
+Coin Ranking Engine    -> selects the daily Top 10 by volume/liquidity/volatility
+Technical Analysis     -> EMA/RSI/MACD/ATR/Bollinger/VWAP across 5 timeframes
+Market Regime Engine   -> trend classification per coin + BTC-led market context
+Signal Detection       -> breakout / pullback / support bounce / VWAP reclaim / etc.
+Risk Management        -> stop-loss, take-profit, position size from account risk %
+Trade Scoring          -> 0-100 confidence score across 8 weighted factors
+AI Analysis Layer      -> plain-language rationale, probability framing only
+Dashboard / API        -> FastAPI + a static dashboard
+Scheduler              -> re-scans automatically on an interval
+```
+
+Source layout:
+
+```
+server/
+  app/
+    config.py       # all thresholds/limits, env-overridable, no hard-coded coins
+    market_data.py  # CoinGecko client (swappable provider interface)
+    ranking.py      # Top-N coin selection
+    indicators.py   # TA calculations (pure functions, unit-testable)
+    regime.py       # trend classification + market-wide context
+    signals.py      # entry/setup detection
+    risk.py         # SL/TP + position sizing
+    scoring.py      # 0-100 confidence scoring
+    scanner.py       # orchestrates one full scan + AI explanation layer
+    backtest.py     # historical strategy testing (win rate, drawdown, Sharpe, ...)
+    monitor.py      # live trade-status monitoring (WAITING -> ... -> TAKE_PROFIT)
+    reports.py      # formats a scan into the human-readable daily report
+    main.py         # FastAPI app, scheduler, REST endpoints
+  dashboard/
+    index.html      # static dashboard (fetches the API directly)
+```
 
 ## Running locally
 
 ```bash
-# Terminal 1 — API
 cd server
-npm install
-npm run dev        # http://localhost:4000
-
-# Terminal 2 — UI
-cd client
-npm install
-cp .env.example .env
-npm run dev         # http://localhost:5173
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env      # optional — defaults work with no API key
+uvicorn app.main:app --reload --port 8000
 ```
+
+Open `http://localhost:8000` for the dashboard, or use the API directly:
+
+```bash
+curl -X POST http://localhost:8000/api/scan          # run a scan now
+curl http://localhost:8000/api/scan/latest            # last scan result (JSON)
+curl http://localhost:8000/api/scan/latest/report      # human-readable report
+curl http://localhost:8000/api/backtest/bitcoin?timeframe=1h
+```
+
+## Safety rules
+
+- Uses **real, live market data** only — no invented prices or fabricated
+  API responses. Every result carries a `fetched_at` timestamp.
+- **Spot only, no leverage** by default (`DEFAULT_LEVERAGE = 1`).
+- **`EXECUTION_ENABLED`** defaults to `false` and is not wired to any broker
+  or exchange order API in this codebase — it exists solely as a documented
+  switch for a future, separately-audited execution module.
+- `NO TRADE` is a valid, expected daily outcome. The system never forces a
+  signal to hit a daily quota.
+- Every returned trade setup has an entry, stop-loss, take-profit, and
+  risk/reward ratio — a setup that can't produce all four is discarded.
+- Language is probability-framed ("this setup has a strong bullish
+  configuration...") — never a guarantee of profit.
 
 ## Configuration
 
-`server/.env` (optional):
-- `PORT` — API port (default `4000`)
-- `VINTED_DOMAIN` — Vinted domain to query (default `www.vinted.nl`)
-- `SHIP_TO_COUNTRY` — destination country code used for shipping-cost
-  estimates (default `NL`)
+All thresholds (volume floors, risk %, scoring weights, scan interval, the
+market-data provider URL) are set in `server/app/config.py` and overridable
+via environment variables — see `server/.env.example`. No cryptocurrency is
+ever hard-coded; the Top 10 list is recomputed from live data on every scan.
 
-`client/.env`:
-- `VITE_API_BASE` — URL of the running server (default `http://localhost:4000`)
+## Backtesting
 
-## How the numbers are calculated
-
-- **Buy price** — pulled directly from the Vinted listing.
-- **Buyer protection fee** — Vinted's fee estimated as ~5% of item price + €0.70
-  fixed. This is an approximation; Vinted doesn't expose the exact formula
-  in the public search API.
-- **Shipping** — flat estimate based on the seller's country (domestic NL,
-  intra-EU, or international). Real shipping cost depends on parcel size
-  and the seller's chosen carrier/option.
-- **Resale estimate** — median of current Marktplaats listing prices for
-  the same search query.
-- **Profit / margin** — resale median minus total landed cost.
-
-Treat all of the above as **estimates for triage**, not exact figures —
-verify a listing's real shipping cost and condition before buying.
-
-## Important limitations & caveats
-
-- **Vinted has no official public API for third-party apps.** This project
-  calls the same internal endpoint Vinted's own website uses
-  (`/api/v2/catalog/items`), which is unauthenticated but unofficial —
-  Vinted may rate-limit, block, or change this endpoint at any time
-  (you may see `403` errors), and doing this at scale may violate
-  Vinted's Terms of Service. Keep usage light/personal.
-- **Marktplaats** similarly has no official public search API; the scraper
-  targets their internal search endpoint and may need updates if it changes.
-- Resale estimates are based on *asking* prices of similar listings, not
-  confirmed sold prices, so they tend to run a bit high — use as a rough
-  signal, not a guarantee.
-
-## Next steps / ideas
-
-- Add category/brand filters to narrow searches.
-- Cache Marktplaats lookups per query to reduce request volume.
-- Add a "new price" field (manual or via a retail price API) as a third
-  comparison point.
-- Persist scan results / favorite flips to a database.
+`server/app/backtest.py` replays the exact same signal-detection and
+risk-management logic the live scanner uses over historical OHLCV data, and
+reports win rate, average win/loss, profit factor, max drawdown, Sharpe
+ratio, and max consecutive losses — not just win rate — so a strategy with a
+high win rate but poor drawdown is visibly penalized.
